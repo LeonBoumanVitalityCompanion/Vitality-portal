@@ -15,7 +15,8 @@ import {
   Hammer,
   ClipboardList,
   LogOut,
-  User as UserIcon
+  User as UserIcon,
+  MessageSquare
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { createClient } from '@/utils/supabase/client'
@@ -39,6 +40,10 @@ export function Sidebar() {
     }
     getUser()
   }, [])
+
+  // Externe auditors (bijv. Holland Innovative) zien alleen het documentendossier en opmerkingen
+  const isAuditor = profile?.role === 'auditor'
+  const isInternal = !!profile && !isAuditor
 
   const navItems = [
     { name: 'Home', href: '/dashboard', icon: Home },
@@ -81,6 +86,7 @@ export function Sidebar() {
         <img src="/logo_text.jpg" alt="Vitality Logo" className="h-20 w-auto object-contain" />
       </div>
       <nav className="flex-1 p-4 space-y-1.5 text-sm font-medium overflow-y-auto">
+        {isInternal && (<>
         <div className="text-[10px] uppercase tracking-wider text-muted-foreground px-3 mb-2 font-bold opacity-50">
           Menu
         </div>
@@ -99,11 +105,13 @@ export function Sidebar() {
             {item.name}
           </Link>
         ))}
+        </>)}
 
-        <div className="pt-4">
+        <div className={cn(isInternal && "pt-4")}>
           <div className="text-[10px] uppercase tracking-wider text-muted-foreground px-3 mb-2 font-bold opacity-50">
-            Bedrijf
+            {isAuditor ? 'MDR / QMS-dossier' : 'Bedrijf'}
           </div>
+          {isInternal && (<>
           {/* Administratie Dropdown */}
           <div className="space-y-1">
             <button
@@ -142,6 +150,7 @@ export function Sidebar() {
               </div>
             )}
           </div>
+          </>)}
 
           <Link
             href="/dashboard/documents"
@@ -155,6 +164,21 @@ export function Sidebar() {
             <Folder className={cn("h-4 w-4", pathname === '/dashboard/documents' ? "text-white" : "group-hover:text-primary")} />
             Documenten
           </Link>
+
+          {(isInternal || isAuditor) && (
+            <Link
+              href="/dashboard/opmerkingen"
+              className={cn(
+                "flex items-center gap-3 rounded-xl px-3 py-2.5 mt-1 transition-all duration-200 group",
+                pathname === '/dashboard/opmerkingen'
+                  ? "bg-primary text-white shadow-md shadow-primary/20"
+                  : "text-muted-foreground hover:bg-slate-50 hover:text-primary"
+              )}
+            >
+              <MessageSquare className={cn("h-4 w-4", pathname === '/dashboard/opmerkingen' ? "text-white" : "group-hover:text-primary")} />
+              Opmerkingen
+            </Link>
+          )}
         </div>
 
         <div className="pt-4 mt-auto">
@@ -195,6 +219,11 @@ export function Sidebar() {
             <span className="text-[10px] text-muted-foreground truncate italic">
               {user?.email}
             </span>
+            {profile?.organisation && (
+              <span className="text-[10px] text-[#11A99A] font-semibold truncate">
+                {profile.organisation}{isAuditor ? ' · leestoegang' : ''}
+              </span>
+            )}
           </div>
         </div>
       </div>

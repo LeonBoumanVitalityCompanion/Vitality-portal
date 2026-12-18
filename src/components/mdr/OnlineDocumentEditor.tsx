@@ -7,7 +7,7 @@ import {
   Bold, Italic, Underline, List, ListOrdered, 
   Heading1, Heading2, Palette, Printer, Scissors,
   Plus, Trash2, Eraser, ZoomIn, ZoomOut,
-  RotateCcw, RotateCw, Search, Check, ArrowRight, Download
+  RotateCcw, RotateCw, Search, Check, ArrowRight, Download, MessageSquare, Eye
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -16,8 +16,11 @@ import {
   saveDocumentDraft, 
   submitForReview 
 } from '@/app/dashboard/documents/actions'
+import type { MyAccess } from '@/app/dashboard/opmerkingen/actions'
+import { CommentsPanel } from '@/components/mdr/CommentsPanel'
 import { cn, cleanHtmlEntities } from '@/lib/utils'
 import { downloadDocumentAsPdf } from '@/lib/pdfGenerator'
+import { portalLogoUrl } from '@/lib/storageUrls'
 
 interface OnlineDocumentEditorProps {
   documentId: string
@@ -27,6 +30,10 @@ interface OnlineDocumentEditorProps {
   currentUserEmail?: string
   onClose: () => void
   onSaveSuccess: (updated: DocumentControlMetadata) => void
+  /** Alleen-lezen weergave (externe auditors): geen bewerken/opslaan/indienen */
+  readOnly?: boolean
+  /** Toegangsgegevens van de ingelogde gebruiker; nodig voor het opmerkingenpaneel */
+  access?: MyAccess | null
 }
 
 interface PlaceholderItem {
@@ -96,9 +103,13 @@ export function OnlineDocumentEditor({
   initialControl,
   currentUserEmail,
   onClose,
-  onSaveSuccess
+  onSaveSuccess,
+  readOnly = false,
+  access = null
 }: OnlineDocumentEditorProps) {
   const [control, setControl] = useState<DocumentControlMetadata>(initialControl)
+  const [showComments, setShowComments] = useState<boolean>(readOnly)
+  const [openCommentCount, setOpenCommentCount] = useState<number | null>(null)
   const [authorName, setAuthorName] = useState<string>(() => {
     if (currentUserEmail?.includes('ronald')) return 'Ronald Menneken'
     if (currentUserEmail?.includes('kwetters')) return 'N. Kwetters'
@@ -987,7 +998,7 @@ export function OnlineDocumentEditor({
           <div class="print-document-container">
             <div class="doc-header">
               <div style="display: flex; align-items: center; gap: 14px;">
-                <img src="https://iwqpalvbnhrbdilrieis.supabase.co/storage/v1/object/public/documents/1778929568261-0yvsb4.png" style="height: 38px; width: auto; object-fit: contain;" alt="VC+" />
+                <img src="${portalLogoUrl()}" style="height: 38px; width: auto; object-fit: contain;" alt="VC+" />
                 <div>
                   <div class="doc-header-org">VITALITY COMPANION B.V. &bull; QUALITY MANAGEMENT SYSTEM &bull; ISO 13485:2016</div>
                   <h1 class="doc-header-title">${docTitle}</h1>
@@ -1032,14 +1043,14 @@ export function OnlineDocumentEditor({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault()
         handlePrintDocument()
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      } else if (!readOnly && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
         handleInsertPageBreak()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handlePrintDocument, handleInsertPageBreak])
+  }, [handlePrintDocument, handleInsertPageBreak, readOnly])
 
   // Filtered placeholders in sidebar
   const filteredPlaceholders = useMemo(() => {
@@ -1082,7 +1093,7 @@ export function OnlineDocumentEditor({
               <div className="flex items-center gap-2 text-xs text-slate-400 font-sans">
                 <span>Auteur: <strong className="text-slate-300">{control.lastModifiedBy}</strong></span>
                 <span>•</span>
-                <span>MDR 2017/745 & ISO 13485 Word Editor</span>
+                <span>{readOnly ? 'Leesweergave — plaats opmerkingen in het paneel rechts' : 'MDR 2017/745 & ISO 13485 Word Editor'}</span>
               </div>
             </div>
           </div>
@@ -1118,6 +1129,30 @@ export function OnlineDocumentEditor({
               Vector PDF
             </Button>
 
+            {access && !readOnly && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowComments((v) => !v)}
+                className={cn(
+                  "rounded-xl border-slate-700 bg-slate-800 text-slate-200 hover:text-white hover:bg-slate-700 font-semibold h-9 cursor-pointer transition-all shadow-xs",
+                  showComments && "border-teal-500/60 text-white"
+                )}
+                title="Opmerkingen van reviewers en auditors bij dit document"
+              >
+                <MessageSquare className="h-4 w-4 mr-1.5 text-teal-300" />
+                Opmerkingen{openCommentCount ? ` (${openCommentCount})` : ''}
+              </Button>
+            )}
+
+            {readOnly && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-500/15 text-teal-200 border border-teal-500/40 text-xs font-bold font-sans">
+                <Eye className="h-3.5 w-3.5" />
+                Alleen lezen
+              </span>
+            )}
+
+            {!readOnly && (
             <Button
               variant="outline"
               size="sm"
@@ -1128,8 +1163,9 @@ export function OnlineDocumentEditor({
               {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Save className="h-4 w-4 mr-1.5 text-blue-400" />}
               {control.status === 'in_review' ? 'Wijzigingen Opslaan' : 'Concept Opslaan'}
             </Button>
+            )}
 
-            {control.status === 'draft' && (
+            {!readOnly && control.status === 'draft' && (
               <Button
                 variant="default"
                 size="sm"
@@ -1142,7 +1178,7 @@ export function OnlineDocumentEditor({
               </Button>
             )}
 
-            {control.status === 'in_review' && (
+            {!readOnly && control.status === 'in_review' && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-500/20 text-blue-300 border border-blue-500/40 text-xs font-bold font-sans">
                 <CheckCircle className="h-3.5 w-3.5 text-blue-400" />
                 In Keuring
@@ -1162,6 +1198,7 @@ export function OnlineDocumentEditor({
         </div>
 
         {/* Word Ribbon Toolbar */}
+        {!readOnly && (
         <div className="px-5 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-3 text-xs text-slate-700 shrink-0 flex-wrap select-none no-print">
           
           {/* Formatting Tools */}
@@ -1443,6 +1480,7 @@ export function OnlineDocumentEditor({
             )}
           </div>
         </div>
+        )}
 
         {/* Main Body: Centered Word Canvas + Placeholder Sidebar */}
         <div className="flex-1 flex overflow-hidden bg-slate-200/80 editor-main-body">
@@ -1656,7 +1694,7 @@ export function OnlineDocumentEditor({
               {/* Editable Word Document Canvas */}
               <div
                 ref={editorRef}
-                contentEditable={true}
+                contentEditable={!readOnly}
                 suppressContentEditableWarning={true}
                 onInput={() => scanPlaceholders()}
                 onBlur={() => scanPlaceholders()}
@@ -1714,7 +1752,19 @@ export function OnlineDocumentEditor({
             </div>
           </div>
 
-          {/* Right Sidebar: Missing Fields Assistant */}
+          {showComments && access ? (
+            <div className="w-96 border-l border-slate-300 bg-white flex flex-col shrink-0 overflow-hidden shadow-xl no-print">
+              <CommentsPanel
+                documentId={documentId}
+                documentName={documentName}
+                documentVersion={control.version}
+                access={access}
+                onClose={readOnly ? undefined : () => setShowComments(false)}
+                onCountChange={setOpenCommentCount}
+              />
+            </div>
+          ) : (
+          /* Right Sidebar: Missing Fields Assistant */
           <div className="w-84 border-l border-slate-300 bg-white flex flex-col shrink-0 overflow-hidden shadow-xl no-print">
             <div className="p-4 border-b bg-slate-50/90 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1852,6 +1902,7 @@ export function OnlineDocumentEditor({
               </p>
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

@@ -1,5 +1,7 @@
 'use client'
 
+import { portalLogoUrl } from '@/lib/storageUrls'
+
 export interface DocumentPdfOptions {
   title: string
   code?: string
@@ -165,7 +167,7 @@ export function buildDocumentPdfHtml(options: DocumentPdfOptions): string {
       <div style="border-bottom: 2px solid #1B3A6B; padding-bottom: 12px; margin-bottom: 18px;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start;">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://iwqpalvbnhrbdilrieis.supabase.co/storage/v1/object/public/documents/1778929568261-0yvsb4.png" style="height: 36px; width: auto; object-fit: contain;" alt="Vitality Companion" crossorigin="anonymous" />
+            <img src="${portalLogoUrl()}" style="height: 36px; width: auto; object-fit: contain;" alt="Vitality Companion" crossorigin="anonymous" />
             <div>
               <div style="color: #1B3A6B; font-size: 16px; font-weight: 800; letter-spacing: -0.01em;">VITALITY COMPANION B.V.</div>
               <div style="color: #64748b; font-size: 11.5px; font-weight: 600; margin-top: 2px;">Map: ${folderName}</div>

@@ -10,7 +10,8 @@ import {
   Check, FolderInput, Eye, Download, ExternalLink, ZoomIn, ZoomOut, RotateCw, Globe,
   Sparkles, Award, GitPullRequest, History, ShieldCheck, DatabaseBackup, PenTool,
   MoreVertical, MoreHorizontal, ArrowUp, PanelRight, Star, HardDrive, Filter,
-  ArrowUpDown, SlidersHorizontal, CheckSquare, Square, RefreshCw, Copy, Scissors, Printer
+  ArrowUpDown, SlidersHorizontal, CheckSquare, Square, RefreshCw, Copy, Scissors, Printer,
+  MessageSquare, Info, BookOpen
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,6 +38,10 @@ import { DcrModal } from '@/components/mdr/DcrModal'
 import { VersionHistoryModal } from '@/components/mdr/VersionHistoryModal'
 import { cn } from '@/lib/utils'
 import { downloadDocumentAsPdf, printDocumentAsPdf } from '@/lib/pdfGenerator'
+import { fileProxyUrl } from '@/lib/storageUrls'
+import { CommentsPanel } from '@/components/mdr/CommentsPanel'
+import { getMyAccess, getOpenCommentCounts, type MyAccess } from '@/app/dashboard/opmerkingen/actions'
+import Link from 'next/link'
 
 function formatDocumentTitle(name: string, code?: string) {
   let clean = name.replace(/\.docx?$/i, '').replace(/_v\d+(\.\d+)?$/i, '')
@@ -316,6 +321,22 @@ export function FileManager() {
   // Previewer State
   const [previewFile, setPreviewFile] = useState<any | null>(null)
 
+  // Rol & opmerkingen (auditors: alleen lezen + opmerkingen plaatsen)
+  const [access, setAccess] = useState<MyAccess | null>(null)
+  const isAuditor = access?.isAuditor === true
+  const canEdit = access?.isInternal === true
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>({})
+  const [commentsDoc, setCommentsDoc] = useState<any | null>(null)
+
+  const refreshCommentCounts = useCallback(() => {
+    getOpenCommentCounts().then(setCommentCounts).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    getMyAccess().then(setAccess).catch(() => setAccess(null))
+    refreshCommentCounts()
+  }, [refreshCommentCounts])
+
   // Update current folder ID state when URL searchParams changes
   useEffect(() => {
     const fid = searchParams.get('folder') || undefined
@@ -388,7 +409,14 @@ export function FileManager() {
           totalGlobalDocs: result.totalGlobalDocs
         }
         setData(newData)
-        if (controlMetadata) setControlMap(controlMetadata)
+        let ctrlMeta = controlMetadata
+        // Auditors kunnen de centrale index niet lezen: haal metadata per document op
+        if ((!ctrlMeta || Object.keys(ctrlMeta).length === 0) && newData.files.length > 0) {
+          ctrlMeta = await getAllControlMetadata(newData.files.map((f: any) => f.id))
+          setControlMap(prev => ({ ...prev, ...ctrlMeta }))
+        } else if (ctrlMeta) {
+          setControlMap(ctrlMeta)
+        }
         if (result.allFolders) setAllFolders(result.allFolders)
 
         // Store in fast memory cache
@@ -730,8 +758,8 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
           fileName: `Inpakken: ${f.name}`
         })
         try {
-          const fetchUrl = `${f.file_url}${f.file_url.includes('?') ? '&' : '?'}t=${Date.now()}`
-          const res = await fetch(fetchUrl, { cache: 'no-store' })
+          const res = await fetch(fileProxyUrl(f.file_url, { cacheBust: true }), { cache: 'no-store' })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const blob = await res.blob()
           zip.file(f.relativePath, blob)
         } catch (e) {
@@ -879,8 +907,8 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
   const downloadSingleFile = async (fileUrl: string, fileName: string) => {
     if (!fileUrl) return
     try {
-      const fetchUrl = `${fileUrl}${fileUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
-      const res = await fetch(fetchUrl, { cache: 'no-store' })
+      const res = await fetch(fileProxyUrl(fileUrl, { cacheBust: true }), { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -891,7 +919,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
       document.body.removeChild(a)
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (err) {
-      window.open(fileUrl, '_blank')
+      window.open(fileProxyUrl(fileUrl, { download: true, name: fileName }), '_blank')
     }
   }
 
@@ -921,8 +949,8 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
       for (const f of filesToDownload) {
         setUploadProgress({ current: count, total: filesToDownload.length, fileName: `Inpakken: ${f.name}` })
         try {
-          const fetchUrl = `${f.file_url}${f.file_url.includes('?') ? '&' : '?'}t=${Date.now()}`
-          const res = await fetch(fetchUrl, { cache: 'no-store' })
+          const res = await fetch(fileProxyUrl(f.file_url, { cacheBust: true }), { cache: 'no-store' })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const blob = await res.blob()
           zip.file(f.relativePath, blob)
         } catch (e) {}
@@ -1076,6 +1104,10 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
   // Upload Logic
   const handleFileInputUpload = async (files: FileList | null, inputElement?: HTMLInputElement | null) => {
     if (!files || files.length === 0) return
+    if (!canEdit) {
+      setStatus({ type: 'info', message: 'Je hebt leestoegang. Uploaden is niet mogelijk; plaats een opmerking als je iets wilt aanleveren.' })
+      return
+    }
     const uploadQueue: UploadFileItem[] = []
     for (const file of Array.from(files)) {
       if (file.name.toLowerCase().endsWith('.zip')) {
@@ -1124,8 +1156,8 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
         "flex-1 flex flex-col h-full bg-[#F3F3F3] text-slate-800 rounded-2xl border border-slate-300/80 shadow-md overflow-hidden select-none font-sans",
         isDragging && "ring-2 ring-blue-500 bg-blue-50/20"
       )}
-      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(true); }}
-      onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(true); }}
+      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); if (canEdit) setIsDragging(true); }}
+      onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); if (canEdit) setIsDragging(true); }}
       onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(false); }}
       onDrop={(e) => {
         e.preventDefault()
@@ -1153,11 +1185,30 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
         </div>
       </div>
 
+      {/* Welkomstbalk voor externe auditors (bijv. Holland Innovative) */}
+      {isAuditor && (
+        <div className="px-4 py-3 bg-[#11A99A]/10 border-b border-[#11A99A]/30 text-xs text-slate-700 shrink-0 flex items-start gap-3">
+          <Info className="h-4 w-4 text-[#11A99A] shrink-0 mt-0.5" />
+          <div className="space-y-1 flex-1">
+            <p className="font-bold text-[#1C4070]">
+              Welkom{access?.fullName ? `, ${access.fullName}` : ''}{access?.organisation ? ` (${access.organisation})` : ''}. Je hebt leestoegang tot het MDR / ISO 13485-dossier.
+            </p>
+            <p>
+              <strong>Lezen &amp; downloaden:</strong> open een map en dubbelklik op een document, of gebruik <em>PDF</em> / <em>Word (.docx)</em> rechts in het detailvenster.{' '}
+              <strong>Opmerking plaatsen:</strong> in het geopende document staat rechts het paneel <em>Opmerkingen</em>; je kunt ook een document selecteren en op <em>Opmerking plaatsen</em> klikken.{' '}
+              Al je opmerkingen en de afhandeling door Vitality Companion zie je onder{' '}
+              <Link href="/dashboard/opmerkingen" className="font-bold text-[#11A99A] underline">Opmerkingen</Link>.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 2. WINDOWS 11 COMMAND RIBBON TOOLBAR */}
       <div className="px-3 py-1.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0 flex-wrap shadow-2xs">
         {/* Left Action Controls */}
         <div className="flex items-center gap-1 flex-wrap">
           
+          {canEdit && (<>
           {/* + Nieuw Dropdown */}
           <div className="relative">
             <button
@@ -1268,7 +1319,9 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
             <Edit2 className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Hernoemen</span>
           </button>
+          </>)}
 
+          {canEdit && (
           <button
             type="button"
             disabled={selectedIds.size === 0}
@@ -1282,6 +1335,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
             <Trash2 className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Verwijderen</span>
           </button>
+          )}
 
           <button
             type="button"
@@ -1453,6 +1507,18 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
 
         {/* Right Tools: Full System Backup */}
         <div className="flex items-center gap-2">
+          {isAuditor && (
+            <Link href="/dashboard/opmerkingen">
+              <Button
+                size="sm"
+                className="h-8 rounded-lg bg-[#1C4070] hover:bg-[#11A99A] text-white text-xs font-semibold cursor-pointer"
+              >
+                <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                Mijn opmerkingen
+              </Button>
+            </Link>
+          )}
+          {canEdit && (
           <Button
             size="sm"
             variant="outline"
@@ -1464,6 +1530,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
             <span className="hidden lg:inline">MDR Systeemback-up (ZIP)</span>
             <span className="lg:hidden">Back-up</span>
           </Button>
+          )}
         </div>
       </div>
 
@@ -1951,6 +2018,15 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                         <span className="truncate group-hover:text-blue-600 transition-colors" title={file.name}>
                           {file.name}
                         </span>
+                        {commentCounts[file.id] > 0 && (
+                          <span
+                            className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#11A99A]/15 text-[#0b7d72] shrink-0"
+                            title={`${commentCounts[file.id]} open opmerking(en)`}
+                          >
+                            <MessageSquare className="h-3 w-3" />
+                            {commentCounts[file.id]}
+                          </span>
+                        )}
                       </div>
 
                       {/* MDR Status Badge */}
@@ -2019,10 +2095,10 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                             variant="outline"
                             onClick={() => handleOpenOnlineEditor(file)}
                             className="h-7 px-2 text-[11px] bg-white hover:bg-blue-50 hover:text-blue-700 border-slate-300 font-semibold"
-                            title="Bewerken in Word Editor"
+                            title={canEdit ? 'Bewerken in Word Editor' : 'Document lezen en opmerkingen plaatsen'}
                           >
-                            <PenTool className="h-3 w-3 mr-1 text-blue-600" />
-                            Bewerken
+                            {canEdit ? <PenTool className="h-3 w-3 mr-1 text-blue-600" /> : <BookOpen className="h-3 w-3 mr-1 text-blue-600" />}
+                            {canEdit ? 'Bewerken' : 'Lezen'}
                           </Button>
                         ) : (
                           <Button
@@ -2168,12 +2244,27 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                             onClick={() => handleOpenOnlineEditor(file)}
                             className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer"
                           >
-                            <PenTool className="h-4 w-4" />
-                            <span>Bewerken in Word Editor</span>
+                            {canEdit ? <PenTool className="h-4 w-4" /> : <BookOpen className="h-4 w-4" />}
+                            <span>{canEdit ? 'Bewerken in Word Editor' : 'Document lezen'}</span>
                           </Button>
                         )}
 
-                        {isMdrContext && ctrl.status !== 'released' && (
+                        {access && (
+                          <Button
+                            size="default"
+                            variant="outline"
+                            onClick={() => setCommentsDoc(file)}
+                            className="w-full h-9 rounded-xl border-[#11A99A]/50 text-[#0b7d72] bg-[#11A99A]/10 hover:bg-[#11A99A]/20 font-bold flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <MessageSquare className="h-4 w-4" />
+                            <span>
+                              {isAuditor ? 'Opmerking plaatsen' : 'Opmerkingen'}
+                              {commentCounts[file.id] ? ` (${commentCounts[file.id]} open)` : ''}
+                            </span>
+                          </Button>
+                        )}
+
+                        {canEdit && isMdrContext && ctrl.status !== 'released' && (
                           <Button
                             size="default"
                             variant="outline"
@@ -2185,7 +2276,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                           </Button>
                         )}
 
-                        {isMdrContext && ctrl.status === 'released' && (
+                        {canEdit && isMdrContext && ctrl.status === 'released' && (
                           <Button
                             size="default"
                             variant="outline"
@@ -2348,9 +2439,12 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
           fileUrl={editingDoc.doc.file_url}
           initialControl={editingDoc.control}
           currentUserEmail={userEmail}
+          readOnly={!canEdit}
+          access={access}
           onClose={() => {
             setEditingDoc(null)
             loadData(currentFolderId, true)
+            refreshCommentCounts()
           }}
           onSaveSuccess={(updated) => {
             setControlMap(prev => ({ ...prev, [editingDoc.doc.id]: updated }))
@@ -2398,6 +2492,21 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
           control={historyDoc.control}
           onClose={() => setHistoryDoc(null)}
         />
+      )}
+
+      {/* Opmerkingen-paneel (zijlade) */}
+      {commentsDoc && access && (
+        <div className="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-xs flex justify-end" onClick={() => { setCommentsDoc(null); refreshCommentCounts() }}>
+          <div className="w-full max-w-md h-full bg-white shadow-2xl animate-in slide-in-from-right duration-200" onClick={(e) => e.stopPropagation()}>
+            <CommentsPanel
+              documentId={commentsDoc.id}
+              documentName={commentsDoc.name}
+              documentVersion={getDocumentControlInfo(commentsDoc).version}
+              access={access}
+              onClose={() => { setCommentsDoc(null); refreshCommentCounts() }}
+            />
+          </div>
+        </div>
       )}
 
       {/* 5. Create / Rename / Delete Dialog */}
@@ -2532,7 +2641,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => window.open(previewFile.file_url, '_blank')}
+                  onClick={() => window.open(fileProxyUrl(previewFile.file_url), '_blank')}
                   className="h-8 w-8 p-0 text-slate-400 hover:text-white"
                 >
                   <ExternalLink className="h-4 w-4" />
@@ -2557,7 +2666,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                 if (ext === 'pdf' || type.includes('pdf')) {
                   return (
                     <iframe
-                      src={`${previewFile.file_url}#toolbar=1`}
+                      src={`${fileProxyUrl(previewFile.file_url)}#toolbar=1`}
                       className="w-full h-full border-0 bg-slate-900"
                       title={previewFile.name}
                     />
@@ -2568,7 +2677,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                   return (
                     <div className="w-full h-full flex items-center justify-center p-4">
                       <img
-                        src={previewFile.file_url}
+                        src={fileProxyUrl(previewFile.file_url)}
                         alt={previewFile.name}
                         className="max-h-full max-w-full object-contain rounded-xl shadow-2xl"
                       />
@@ -2579,7 +2688,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                 if (type.includes('video') || ['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext)) {
                   return (
                     <div className="w-full h-full flex items-center justify-center p-6 bg-black">
-                      <video src={previewFile.file_url} controls autoPlay className="max-h-full max-w-full rounded-2xl shadow-2xl" />
+                      <video src={fileProxyUrl(previewFile.file_url)} controls autoPlay className="max-h-full max-w-full rounded-2xl shadow-2xl" />
                     </div>
                   )
                 }
@@ -2589,7 +2698,7 @@ De audit trail en digitale handtekeningen zijn opgeslagen in 'MDR_ISO13485_Audit
                     <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-slate-900 text-white gap-6">
                       <Music className="h-16 w-16 text-pink-400 animate-pulse" />
                       <h4 className="text-lg font-bold">{previewFile.name}</h4>
-                      <audio src={previewFile.file_url} controls autoPlay className="w-full max-w-md rounded-xl" />
+                      <audio src={fileProxyUrl(previewFile.file_url)} controls autoPlay className="w-full max-w-md rounded-xl" />
                     </div>
                   )
                 }

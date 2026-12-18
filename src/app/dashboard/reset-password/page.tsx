@@ -9,6 +9,21 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Lock, ShieldCheck, AlertCircle } from 'lucide-react'
 
+// Wachtwoordbeleid portaal (CSV-VAL-VC01-001): min. 12 tekens, hoofdletter, kleine letter, cijfer en speciaal teken.
+// Stel in Supabase (Authentication → Policies) dezelfde minimale lengte in, zodat het ook server-side geldt.
+const PASSWORD_RULES: { test: (pw: string) => boolean; label: string }[] = [
+  { test: (pw) => pw.length >= 12, label: 'minimaal 12 tekens' },
+  { test: (pw) => /[A-Z]/.test(pw), label: 'een hoofdletter' },
+  { test: (pw) => /[a-z]/.test(pw), label: 'een kleine letter' },
+  { test: (pw) => /[0-9]/.test(pw), label: 'een cijfer' },
+  { test: (pw) => /[^A-Za-z0-9]/.test(pw), label: 'een speciaal teken (bijv. ! # ?)' },
+]
+
+function checkPasswordPolicy(pw: string): string | null {
+  const missing = PASSWORD_RULES.filter((r) => !r.test(pw)).map((r) => r.label)
+  return missing.length ? `Je wachtwoord moet bevatten: ${missing.join(', ')}.` : null
+}
+
 export default function ResetPasswordPage() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -21,8 +36,9 @@ export default function ResetPasswordPage() {
     e.preventDefault()
     setError(null)
 
-    if (password.length < 6) {
-      setError('Wachtwoord moet minimaal 6 tekens lang zijn.')
+    const policyError = checkPasswordPolicy(password)
+    if (policyError) {
+      setError(policyError)
       return
     }
 
@@ -91,11 +107,18 @@ export default function ResetPasswordPage() {
                   className="pl-10"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimaal 6 tekens"
+                  placeholder="Minimaal 12 tekens"
                   required 
                 />
               </div>
             </div>
+            <ul className="text-xs space-y-0.5 pl-1">
+              {PASSWORD_RULES.map((r) => (
+                <li key={r.label} className={r.test(password) ? 'text-emerald-600' : 'text-slate-400'}>
+                  {r.test(password) ? '✓' : '•'} {r.label}
+                </li>
+              ))}
+            </ul>
             <div className="space-y-2">
               <Label htmlFor="confirmPassword">Bevestig Wachtwoord</Label>
               <div className="relative">

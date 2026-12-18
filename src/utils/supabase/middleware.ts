@@ -46,18 +46,50 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
-  // FORCE PASSWORD RESET LOGIC
-  if (user && isProtectedRoute && !isResetRoute) {
-    const { data: profile } = await supabase
+  if (user && isProtectedRoute) {
+    let { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('must_change_password')
+      .select('must_change_password, role')
       .eq('id', user.id)
       .single()
 
-    if (profile?.must_change_password) {
+    // Overgangssituatie: migratie phase6 nog niet gedraaid (kolom `role` bestaat niet).
+    // Dan werkt het portaal zoals voorheen (iedereen intern) i.p.v. iedereen buiten te sluiten.
+    if (profileError?.code === '42703') {
+      const legacy = await supabase.from('profiles').select('must_change_password').eq('id', user.id).single()
+      profile = legacy.data ? { ...legacy.data, role: 'member' } : null
+      profileError = null
+    }
+
+    const redirectTo = (pathname: string, search = '') => {
       const url = request.nextUrl.clone()
-      url.pathname = '/dashboard/reset-password'
-      return NextResponse.redirect(url)
+      url.pathname = pathname
+      url.search = search
+      const res = NextResponse.redirect(url)
+      // Sessiecookies van Supabase meenemen (zie toelichting onderaan)
+      supabaseResponse.cookies.getAll().forEach((c) => res.cookies.set(c))
+      return res
+    }
+
+    // Account zonder (actieve) rol: geen toegang tot het portaal
+    const role = profile?.role as string | undefined
+    if (profile && (!role || role === 'inactive')) {
+      await supabase.auth.signOut()
+      return redirectTo('/login', `?error=${encodeURIComponent('Je account is (nog) niet geactiveerd. Neem contact op met Vitality Companion.')}`)
+    }
+
+    // FORCE PASSWORD RESET LOGIC
+    if (!isResetRoute && profile?.must_change_password) {
+      return redirectTo('/dashboard/reset-password')
+    }
+
+    // Externe auditors: alleen documentendossier, opmerkingen en eigen instellingen
+    if (role === 'auditor') {
+      const path = request.nextUrl.pathname
+      const allowed = ['/dashboard/documents', '/dashboard/opmerkingen', '/dashboard/settings', '/dashboard/reset-password']
+      if (!allowed.some((p) => path === p || path.startsWith(`${p}/`))) {
+        return redirectTo('/dashboard/documents')
+      }
     }
   }
 

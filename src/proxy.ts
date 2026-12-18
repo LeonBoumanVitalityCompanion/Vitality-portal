@@ -1,7 +1,8 @@
 import { type NextRequest } from 'next/server'
 import { updateSession } from '@/utils/supabase/middleware'
 
-export async function middleware(request: NextRequest) {
+// Next.js 16: `middleware` heet nu `proxy` (zie node_modules/next/dist/docs/01-app/02-guides/upgrading/version-16.md)
+export async function proxy(request: NextRequest) {
   return await updateSession(request)
 }
 

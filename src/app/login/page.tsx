@@ -94,7 +94,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
               <ArrowRight className="ml-2 h-5 w-5 group-hover:translate-x-1 transition-transform" />
             </Button>
             <p className="text-[10px] text-center text-slate-400 uppercase tracking-widest font-bold">
-              Beveiligde toegang voor medewerkers
+              Beveiligde toegang voor medewerkers en geautoriseerde partners
             </p>
           </CardFooter>
         </form>

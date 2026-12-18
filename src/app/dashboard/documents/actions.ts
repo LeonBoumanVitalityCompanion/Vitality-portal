@@ -6,6 +6,51 @@ import crypto from 'crypto'
 import JSZip from 'jszip'
 import { cleanHtmlEntities } from '@/lib/utils'
 import { rebuildDocxWithHtml } from './docxSync'
+import { getAccess, requireInternal } from '@/lib/access'
+import { STORAGE_BUCKET, storagePathFromUrl, fileProxyUrl } from '@/lib/storageUrls'
+
+// ----------------------------------------------------------------------
+// Opslag-helpers: lezen uit de privé bucket met de sessie van de gebruiker
+// (Supabase Storage RLS bepaalt wat iemand mag lezen; auditors alleen hun scope)
+// ----------------------------------------------------------------------
+type ServerSupabase = Awaited<ReturnType<typeof createClient>>
+
+function encodeStoragePath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/')
+}
+
+async function storageFetch(supabase: ServerSupabase, path: string): Promise<Response | null> {
+  try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    const { data } = await supabase.auth.getSession()
+    const token = data.session?.access_token
+    if (!supabaseUrl || !anonKey || !token) return null
+
+    const url = `${supabaseUrl}/storage/v1/object/${STORAGE_BUCKET}/${encodeStoragePath(path)}?t=${Date.now()}`
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${token}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache'
+      },
+      cache: 'no-store'
+    })
+    return res.ok ? res : null
+  } catch (e) {
+    console.warn(`[storage] Kon ${path} niet ophalen:`, e)
+    return null
+  }
+}
+
+async function storageFetchByFileUrl(supabase: ServerSupabase, fileUrl?: string | null): Promise<ArrayBuffer | null> {
+  const path = storagePathFromUrl(fileUrl)
+  if (!path) return null
+  const res = await storageFetch(supabase, path)
+  return res ? await res.arrayBuffer() : null
+}
 
 export interface DocumentSignature {
   signerName: string
@@ -103,6 +148,7 @@ export async function getFileManagerData(folderId?: string) {
 
 export async function createFolder(name: string, parentId?: string) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const { data, error } = await supabase
     .from('folders')
     .insert({ name, parent_id: parentId || null })
@@ -116,6 +162,7 @@ export async function createFolder(name: string, parentId?: string) {
 
 export async function getOrCreateFolder(name: string, parentId?: string | null) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   
   let query = supabase.from('folders').select('id, name, parent_id').eq('name', name)
   if (parentId) {
@@ -148,6 +195,7 @@ export async function getOrCreateFolder(name: string, parentId?: string | null) 
 
 export async function renameFolder(id: string, newName: string) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const { data, error } = await supabase
     .from('folders')
     .update({ name: newName, updated_at: new Date().toISOString() })
@@ -162,6 +210,7 @@ export async function renameFolder(id: string, newName: string) {
 
 export async function renameFile(id: string, newName: string) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const { data, error } = await supabase
     .from('documents')
     .update({ name: newName })
@@ -176,6 +225,8 @@ export async function renameFile(id: string, newName: string) {
 
 export async function uploadFile(formData: FormData) {
   const supabase = await createClient()
+  const access = await getAccess(supabase)
+  if (!access.isInternal) return { error: 'Geen rechten om bestanden te uploaden.' }
   const file = formData.get('file') as File
   const folderId = formData.get('folderId') as string
   
@@ -233,6 +284,7 @@ export async function uploadFile(formData: FormData) {
 
 export async function deleteItem(id: string, type: 'file' | 'folder') {
   const supabase = await createClient()
+  await requireInternal(supabase)
   if (type === 'file') {
     const { error } = await supabase.from('documents').delete().eq('id', id)
     if (error) throw error
@@ -245,12 +297,8 @@ export async function deleteItem(id: string, type: 'file' | 'folder') {
 }
 
 export async function getDocumentUrl(storagePath: string) {
-  const supabase = await createClient()
-  const { data } = supabase.storage
-    .from('documents')
-    .getPublicUrl(storagePath)
-  
-  return data.publicUrl
+  // Privé bucket: altijd via de beveiligde route (login + RLS)
+  return fileProxyUrl(`/api/storage/${storagePath}`)
 }
 
 export async function getAllFoldersList() {
@@ -262,6 +310,7 @@ export async function getAllFoldersList() {
 
 export async function bulkDeleteItems(items: { id: string, type: 'file' | 'folder' }[]) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const fileIds = items.filter(i => i.type === 'file').map(i => i.id)
   const folderIds = items.filter(i => i.type === 'folder').map(i => i.id)
 
@@ -281,6 +330,7 @@ export async function bulkDeleteItems(items: { id: string, type: 'file' | 'folde
 
 export async function bulkMoveItems(items: { id: string, type: 'file' | 'folder' }[], targetFolderId: string | null) {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const fileIds = items.filter(i => i.type === 'file').map(i => i.id)
   const folderIds = items.filter(i => i.type === 'folder').map(i => i.id)
 
@@ -668,11 +718,10 @@ function extractMetadataFromHtml(html: string): {
   return { version, docCode, date, author, status, reviewer, approver }
 }
 
-async function extractHtmlFromDocxUrl(fileUrl: string): Promise<string> {
+async function extractHtmlFromDocxUrl(fileUrl: string, supabase: ServerSupabase): Promise<string> {
   try {
-    const res = await fetch(fileUrl)
-    if (!res.ok) return ''
-    const arrayBuffer = await res.arrayBuffer()
+    const arrayBuffer = await storageFetchByFileUrl(supabase, fileUrl)
+    if (!arrayBuffer) return ''
     const zip = new JSZip()
     const zipContent = await zip.loadAsync(arrayBuffer)
     const docXml = await zipContent.file('word/document.xml')?.async('text')
@@ -715,25 +764,10 @@ function inferInitialMetadata(docId: string, docName: string): DocumentControlMe
   }
 }
 
-async function fetchControlFile(docId: string): Promise<DocumentControlMetadata | null> {
+async function fetchControlFile(docId: string, supabase: ServerSupabase): Promise<DocumentControlMetadata | null> {
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    if (!supabaseUrl || !anonKey) return null
-
-    const url = `${supabaseUrl}/storage/v1/object/documents/_control/${docId}.json?t=${Date.now()}`
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'apikey': anonKey,
-        'Authorization': `Bearer ${anonKey}`,
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'Pragma': 'no-cache'
-      },
-      cache: 'no-store'
-    })
-
-    if (!res.ok) return null
+    const res = await storageFetch(supabase, `_control/${docId}.json`)
+    if (!res) return null
     const text = await res.text()
     if (!text || text.trim() === '') return null
     return JSON.parse(text)
@@ -746,9 +780,11 @@ async function fetchControlFile(docId: string): Promise<DocumentControlMetadata 
 export async function getDocumentControl(docId: string, docName: string, fileUrl?: string): Promise<DocumentControlMetadata> {
   const supabase = await createClient()
   const controlPath = `_control/${docId}.json`
+  // Alleen interne gebruikers schrijven metadata terug; auditors lezen alleen
+  const canWrite = (await getAccess(supabase)).isInternal
 
   // 1. Try cache-busting direct fetch first
-  const existing = await fetchControlFile(docId)
+  const existing = await fetchControlFile(docId, supabase)
   if (existing) {
     let modified = false
     if (existing.content) {
@@ -777,7 +813,7 @@ export async function getDocumentControl(docId: string, docName: string, fileUrl
     }
     // If content is empty or missing, extract initial Word HTML from file
     if ((!existing.content || existing.content.trim() === '') && fileUrl && docName.toLowerCase().endsWith('.docx')) {
-      const extractedHtml = await extractHtmlFromDocxUrl(fileUrl)
+      const extractedHtml = await extractHtmlFromDocxUrl(fileUrl, supabase)
       if (extractedHtml) {
         existing.content = cleanHtmlEntities(normalizeQmsHeaderHtml(extractedHtml, docName))
         modified = true
@@ -787,7 +823,7 @@ export async function getDocumentControl(docId: string, docName: string, fileUrl
       modified = true
     }
 
-    if (modified) {
+    if (modified && canWrite) {
       const metaBuffer = Buffer.from(JSON.stringify(existing, null, 2), 'utf-8')
       await supabase.storage.from('documents').upload(controlPath, metaBuffer, { upsert: true, contentType: 'application/json', cacheControl: '0' })
     }
@@ -797,17 +833,19 @@ export async function getDocumentControl(docId: string, docName: string, fileUrl
   // 2. Generate initial metadata if not found
   const initial = inferInitialMetadata(docId, docName)
   if (fileUrl && docName.toLowerCase().endsWith('.docx')) {
-    const extractedHtml = await extractHtmlFromDocxUrl(fileUrl)
+    const extractedHtml = await extractHtmlFromDocxUrl(fileUrl, supabase)
     if (extractedHtml) {
       initial.content = cleanHtmlEntities(normalizeQmsHeaderHtml(extractedHtml, docName))
     }
   }
 
-  try {
-    const metaBuffer = Buffer.from(JSON.stringify(initial, null, 2), 'utf-8')
-    await supabase.storage.from('documents').upload(controlPath, metaBuffer, { upsert: true, contentType: 'application/json', cacheControl: '0' })
-  } catch (err) {
-    console.warn(`Could not save initial control metadata for ${docId}:`, err)
+  if (canWrite) {
+    try {
+      const metaBuffer = Buffer.from(JSON.stringify(initial, null, 2), 'utf-8')
+      await supabase.storage.from('documents').upload(controlPath, metaBuffer, { upsert: true, contentType: 'application/json', cacheControl: '0' })
+    } catch (err) {
+      console.warn(`Could not save initial control metadata for ${docId}:`, err)
+    }
   }
 
   return initial
@@ -816,21 +854,14 @@ export async function getDocumentControl(docId: string, docName: string, fileUrl
 async function updateControlIndex(docId: string, meta: DocumentControlMetadata) {
   try {
     const supabase = await createClient()
-    const indexUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/documents/_control/_index.json?t=${Date.now()}`
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
     let indexData: Record<string, any> = {}
 
-    if (anonKey) {
-      try {
-        const res = await fetch(indexUrl, {
-          headers: { 'apikey': anonKey, 'Authorization': `Bearer ${anonKey}` },
-          cache: 'no-store'
-        })
-        if (res.ok) {
-          indexData = await res.json()
-        }
-      } catch (e) {}
-    }
+    try {
+      const res = await storageFetch(supabase, '_control/_index.json')
+      if (res) {
+        indexData = await res.json()
+      }
+    } catch (e) {}
 
     indexData[docId] = {
       documentId: docId,
@@ -860,14 +891,12 @@ async function syncDocxBinaryToStorage(
     return
   }
   try {
-    const storagePath = doc.file_url.split('/storage/v1/object/public/documents/')[1]?.split('?')[0]
+    const storagePath = storagePathFromUrl(doc.file_url)
     if (!storagePath) return
 
-    const fetchUrl = `${doc.file_url}${doc.file_url.includes('?') ? '&' : '?'}t=${Date.now()}`
-    const res = await fetch(fetchUrl, { cache: 'no-store' })
-    if (!res.ok) return
+    const origBuf = await storageFetchByFileUrl(supabase, doc.file_url)
+    if (!origBuf) return
 
-    const origBuf = await res.arrayBuffer()
     const updatedDocxBuf = await rebuildDocxWithHtml(origBuf, current.content)
 
     await supabase.storage.from('documents').upload(storagePath, updatedDocxBuf, {
@@ -887,6 +916,7 @@ export async function saveDocumentDraft(
   note?: string
 ): Promise<{ success: boolean; metadata: DocumentControlMetadata }> {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const controlPath = `_control/${docId}.json`
 
   // 1. Fetch current metadata or initialize
@@ -979,6 +1009,7 @@ export async function submitForReview(
   note?: string
 ): Promise<{ success: boolean; metadata: DocumentControlMetadata }> {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const controlPath = `_control/${docId}.json`
 
   const { data: doc } = await supabase.from('documents').select('name, file_url').eq('id', docId).single()
@@ -1054,6 +1085,7 @@ export async function approveAndReleaseDocument(
   notes?: string
 ): Promise<{ success: boolean; metadata: DocumentControlMetadata }> {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const controlPath = `_control/${docId}.json`
 
   const { data: doc } = await supabase.from('documents').select('name, file_url').eq('id', docId).single()
@@ -1137,6 +1169,7 @@ export async function submitDcr(
   changeType: 'minor' | 'major'
 ): Promise<{ success: boolean; metadata: DocumentControlMetadata }> {
   const supabase = await createClient()
+  await requireInternal(supabase)
   const controlPath = `_control/${docId}.json`
 
   const { data: doc } = await supabase.from('documents').select('name, file_url').eq('id', docId).single()
@@ -1190,45 +1223,50 @@ export async function submitDcr(
   return { success: true, metadata: current }
 }
 
-export async function getAllControlMetadata(): Promise<Record<string, DocumentControlMetadata>> {
+export async function getAllControlMetadata(docIds?: string[]): Promise<Record<string, DocumentControlMetadata>> {
   const supabase = await createClient()
   const result: Record<string, DocumentControlMetadata> = {}
 
-  // 1. Ultra-fast single HTTP fetch for _index.json (~50ms)
+  // 1. Snelle route: _index.json (alleen leesbaar voor interne gebruikers)
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    if (supabaseUrl && anonKey) {
-      const indexUrl = `${supabaseUrl}/storage/v1/object/documents/_control/_index.json?t=${Date.now()}`
-      const res = await fetch(indexUrl, {
-        headers: {
-          'apikey': anonKey,
-          'Authorization': `Bearer ${anonKey}`,
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache'
-        },
-        cache: 'no-store'
-      })
-      if (res.ok) {
-        const indexData = await res.json()
-        if (indexData && typeof indexData === 'object' && Object.keys(indexData).length > 0) {
-          return indexData
-        }
+    const res = await storageFetch(supabase, '_control/_index.json')
+    if (res) {
+      const indexData = await res.json()
+      if (indexData && typeof indexData === 'object' && Object.keys(indexData).length > 0) {
+        return indexData
       }
     }
   } catch (err) {
-    console.warn('Fast index fetch failed, falling back to multi-file scan:', err)
+    console.warn('Fast index fetch failed, falling back to per-file scan:', err)
   }
 
-  // 2. Fallback: scan individual files only if index is missing
+  const access = await getAccess(supabase)
+
+  // 2. Auditor (of ontbrekende index): alleen metadata van opgegeven documenten
+  //    die de gebruiker via RLS mag lezen. Zonder inhoud om de payload klein te houden.
+  if (docIds && docIds.length > 0 && !access.isInternal) {
+    await Promise.all(
+      docIds.map(async (docId) => {
+        const meta = await fetchControlFile(docId, supabase)
+        if (meta) {
+          const { content: _content, ...rest } = meta
+          result[docId] = rest as DocumentControlMetadata
+        }
+      })
+    )
+    return result
+  }
+  if (!access.isInternal) return result
+
+  // 3. Fallback voor interne gebruikers: losse control-bestanden scannen en index herbouwen
   try {
-    const { data: controlFiles } = await supabase.storage.from('documents').list('_control', { limit: 100 })
+    const { data: controlFiles } = await supabase.storage.from('documents').list('_control', { limit: 1000 })
     if (controlFiles && controlFiles.length > 0) {
       await Promise.all(
         controlFiles.map(async (f) => {
           if (!f.name.endsWith('.json') || f.name.startsWith('_')) return
           const docId = f.name.replace('.json', '')
-          const meta = await fetchControlFile(docId)
+          const meta = await fetchControlFile(docId, supabase)
           if (meta) {
             result[docId] = meta
           }
@@ -1252,6 +1290,7 @@ export async function getCompleteSystemBackup(): Promise<{
   auditJson: string 
 }> {
   const supabase = await createClient()
+  await requireInternal(supabase)
 
   // 1. Fetch all documents in the entire database
   const { data: allDocs } = await supabase.from('documents').select('*')
