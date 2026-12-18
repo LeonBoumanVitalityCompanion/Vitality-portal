@@ -1,0 +1,19 @@
+{
+  "name": "vitality-portal-mcp-server",
+  "version": "1.0.0",
+  "description": "Model Context Protocol (MCP) Server for Vitality Companion MDR Document Portal",
+  "type": "module",
+  "main": "index.js",
+  "bin": {
+    "vitality-mdr-mcp": "./index.js"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.6.1",
+    "@supabase/supabase-js": "^2.105.4",
+    "dotenv": "^16.4.7",
+    "zod": "^3.24.2"
+  }
+}
